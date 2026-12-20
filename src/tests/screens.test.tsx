@@ -233,9 +233,9 @@ describe('Экраны: каждая кнопка делает то, что об
       expect(screen.getByRole('heading', { level: 1, name: 'Магазин' })).toBeTruthy();
     });
 
-    // В офлайне покупки честно заблокированы, но витрина видна.
+    // В офлайне нет товаров из каталога и нельзя показать вымышленные цены.
     const packButtons = Array.from(document.querySelectorAll<HTMLButtonElement>('.shop-buy'));
-    expect(packButtons).toHaveLength(4);
+    expect(packButtons).toHaveLength(0);
     for (const button of packButtons) expect(button.disabled).toBe(true);
 
     // Копим на самый дешёвый платный стиль и покупаем его прямо на витрине.

@@ -9,21 +9,8 @@
     <link rel="manifest" href="./manifest.webmanifest" />
     <link rel="apple-touch-icon" href="./icons/apple-touch-icon.png" />
     <title>Пасьянс Клуб</title>
-    <!-- SDK Яндекс Игр: /sdk.js — для загрузки через консоль разработчика,
-         запасной абсолютный адрес — для собственного домена. -->
-    <script
-      src="/sdk.js"
-      async
-      onload="window.__yaSdkLoaded = true"
-      onerror="(function () {
-        var s = document.createElement('script');
-        s.src = 'https://sdk.games.s3.yandex.net/sdk.js';
-        s.async = true;
-        s.onload = function () { window.__yaSdkLoaded = true; };
-        s.onerror = function () { window.__yaSdkFailed = true; };
-        document.head.appendChild(s);
-      })()"
-    ></script>
+    <!-- Для архива, загружаемого на сервер Яндекс Игр. -->
+    <script src="/sdk.js" async onload="window.__yaSdkLoaded = true" onerror="window.__yaSdkFailed = true"></script>
   </head>
   <body>
     <div id="root"></div>

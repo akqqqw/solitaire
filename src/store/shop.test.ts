@@ -125,7 +125,11 @@ describe('стили за монеты', () => {
 });
 
 describe('покупка монет', () => {
-  beforeEach(() => resetStore());
+  beforeEach(() => {
+    resetStore({ catalog: [{ id: 'coins_100', price: '10 YAN', currencyCode: 'YAN' }] });
+    vi.spyOn(platform, 'cloudReady', 'get').mockReturnValue(true);
+    vi.spyOn(platform, 'pushCloudSave').mockResolvedValue(true);
+  });
   afterEach(() => {
     iap.reset();
     vi.restoreAllMocks();
@@ -163,6 +167,49 @@ describe('покупка монет', () => {
     const state = useGameStore.getState();
     expect(state.coins).toBe(0);
     expect(state.toast).toMatch(/Яндекс Играх/);
+  });
+
+  it('при ошибке облака не подтверждает покупку и повторно не начисляет монеты', async () => {
+    const { payments, consumed } = fakePayments();
+    payments.getPurchases.mockResolvedValue([{ productID: 'coins_100', purchaseToken: 'token-coins_100' }] as never);
+    iap.bindSdk(() => ({ payments }));
+    await iap.init();
+    vi.mocked(platform.pushCloudSave).mockResolvedValueOnce(false).mockResolvedValue(true);
+    await useGameStore.getState().purchaseCoins('coins_100');
+    expect(useGameStore.getState().coins).toBe(100);
+    expect(consumed).toEqual([]);
+    await useGameStore.getState().syncPurchases();
+    expect(useGameStore.getState().coins).toBe(100);
+    expect(consumed).toEqual(['token-coins_100']);
+  });
+
+  it('не открывает оплату без облака или товара в каталоге', async () => {
+    const { payments } = fakePayments();
+    iap.bindSdk(() => ({ payments }));
+    await iap.init();
+    useGameStore.setState({ catalog: [] });
+    await useGameStore.getState().purchaseCoins('coins_100');
+    expect(payments.purchase).not.toHaveBeenCalled();
+    useGameStore.setState({ catalog: [{ id: 'coins_100', price: '10 YAN', currencyCode: 'YAN' }] });
+    vi.spyOn(platform, 'cloudReady', 'get').mockReturnValue(false);
+    await useGameStore.getState().purchaseCoins('coins_100');
+    expect(payments.purchase).not.toHaveBeenCalled();
+  });
+
+  it('не начисляет и не подтверждает один токен дважды при одновременном восстановлении', async () => {
+    const { payments, consumed } = fakePayments();
+    payments.getPurchases.mockResolvedValue([{ productID: 'coins_100', purchaseToken: 'token-coins_100' }] as never);
+    iap.bindSdk(() => ({ payments }));
+    await iap.init();
+    let release!: (value: boolean) => void;
+    vi.mocked(platform.pushCloudSave).mockImplementationOnce(() => new Promise((resolve) => { release = resolve; }));
+    const first = useGameStore.getState().syncPurchases();
+    await vi.waitFor(() => expect(platform.pushCloudSave).toHaveBeenCalled());
+    const second = useGameStore.getState().syncPurchases();
+    release(true);
+    await Promise.all([first, second]);
+    expect(useGameStore.getState().coins).toBe(100);
+    expect(consumed).toEqual(['token-coins_100']);
   });
 
   it('не подтверждает покупку вне платформы', async () => {

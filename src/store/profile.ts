@@ -222,7 +222,7 @@ export function sanitizeProfile(raw: unknown): ProfileData {
   if (!raw || typeof raw !== 'object') return fallback;
   const v = raw as Partial<ProfileData>;
   const updatedAt =
-    typeof v.updatedAt === 'number' && Number.isFinite(v.updatedAt) && v.updatedAt > 0
+    typeof v.updatedAt === 'number' && Number.isFinite(v.updatedAt) && v.updatedAt >= 0
       ? v.updatedAt
       : Date.now();
   const coins =
@@ -246,7 +246,7 @@ export function sanitizeProfile(raw: unknown): ProfileData {
   const processedPurchases = Array.isArray(v.processedPurchases)
     ? Array.from(
         new Set(v.processedPurchases.filter((token): token is string => typeof token === 'string')),
-      ).slice(-50)
+      )
     : [];
   const adsRaw = (v.ads ?? {}) as Partial<AdState>;
   const stamp = (value: unknown): number =>

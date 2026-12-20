@@ -6,7 +6,7 @@
  * подтверждается через `consumePurchase`, иначе площадка не даст купить её снова.
  *
  * Вне Яндекс Игр сервис честно сообщает `available = false`: витрина показывает
- * цены-заглушки, а кнопки покупки заблокированы. Игра остаётся полностью
+ * только доступные товары из каталога, а кнопки покупки заблокированы. Игра остаётся полностью
  * играбельной офлайн — просто без пополнения кошелька.
  */
 
@@ -19,8 +19,6 @@ export interface CoinPack {
   coins: number;
   title: string;
   subtitle: string;
-  /** Показывается, пока площадка не прислала настоящий каталог. */
-  fallbackPrice: string;
   badge?: string;
 }
 
@@ -31,14 +29,12 @@ export const COIN_PACKS: readonly CoinPack[] = [
     coins: 100,
     title: 'Горсть монет',
     subtitle: 'На один скромный стиль',
-    fallbackPrice: '99 ₽',
   },
   {
     id: 'coins_320',
     coins: 320,
     title: 'Мешочек монет',
     subtitle: 'Хватит на рубашку карт',
-    fallbackPrice: '249 ₽',
     badge: '+8%',
   },
   {
@@ -46,7 +42,6 @@ export const COIN_PACKS: readonly CoinPack[] = [
     coins: 750,
     title: 'Сундук монет',
     subtitle: 'Рубашка и стол в комплекте',
-    fallbackPrice: '499 ₽',
     badge: '+25%',
   },
   {
@@ -54,7 +49,6 @@ export const COIN_PACKS: readonly CoinPack[] = [
     coins: 1600,
     title: 'Казна клуба',
     subtitle: 'Вся коллекция стилей сразу',
-    fallbackPrice: '899 ₽',
     badge: '+60%',
   },
 ];
@@ -66,7 +60,7 @@ export interface PurchaseProduct {
   price: string;
   priceValue?: number;
   currencyCode?: string;
-  image?: string;
+  currencyImage?: string;
 }
 
 export type PurchaseStatus = 'ok' | 'cancelled' | 'unavailable' | 'failed';
@@ -160,37 +154,31 @@ export class IapService {
     }
   }
 
-  /** Каталог с настоящими ценами площадки; отсутствующие товары остаются с заглушкой. */
+  /** Показываем только товары с ценой и валютой из реального каталога SDK. */
   async catalog(): Promise<PurchaseProduct[]> {
-    const fallback = COIN_PACKS.map<PurchaseProduct>((pack) => ({
-      id: pack.id,
-      title: pack.title,
-      description: pack.subtitle,
-      price: pack.fallbackPrice,
-    }));
-    if (!this.payments) return fallback;
-    if (this.catalogCache) {
-      return fallback.map((item) => this.catalogCache?.get(item.id) ?? item);
-    }
+    if (!this.payments) return [];
+    if (this.catalogCache) return Array.from(this.catalogCache.values());
     try {
       const items = await this.payments.getCatalog();
       const cache = new Map<string, PurchaseProduct>();
       for (const item of items) {
-        const price = item.price?.trim() || fallback.find((f) => f.id === item.id)?.price || '';
+        if (!COIN_PACKS.some((pack) => pack.id === item.id) || !item.price?.trim() || !item.priceCurrencyCode?.trim()) continue;
+        let currencyImage: string | undefined;
+        try { currencyImage = item.getPriceCurrencyImage?.('small'); } catch { /* код валюты остаётся видимым */ }
         cache.set(item.id, {
           id: item.id,
           title: item.title,
           description: item.description,
-          price,
+          price: item.price.trim(),
           priceValue: Number(item.priceValue) || undefined,
           currencyCode: item.priceCurrencyCode,
-          image: item.getPriceCurrencyImage?.('small') ?? item.imageURI,
+          currencyImage,
         });
       }
       this.catalogCache = cache;
-      return fallback.map((item) => ({ ...item, ...cache.get(item.id) }));
+      return Array.from(cache.values());
     } catch {
-      return fallback;
+      return [];
     }
   }
 

@@ -16,6 +16,7 @@ import { emptyCareer, emptyStatsMap } from '../core/statistics/stats';
 
 function resetStore(): void {
   useGameStore.setState({
+    hydrated: true,
     screen: 'menu',
     modal: null,
     session: null,

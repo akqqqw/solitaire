@@ -76,3 +76,10 @@ describe('Сохранение профиля', () => {
     expect(loaded.coins).toBe(0);
   });
 });
+
+it('при отсутствии локального профиля позволяет восстановить облачный', async () => {
+  const { resolveProfileConflict } = await import('./persistence');
+  const local = await loadProfile();
+  const cloud = { ...createDefaultProfile(), updatedAt: 1000, coins: 42 };
+  expect(resolveProfileConflict(local, cloud).coins).toBe(42);
+});

@@ -1,3 +1,4 @@
+import { platform } from '../../services/platform';
 import { useEffect, useMemo, useState } from 'react';
 import { useGameStore } from '../../store/gameStore';
 import { PageShell } from '../components/PageShell';
@@ -83,9 +84,11 @@ export function ShopScreen() {
             пополнить нельзя — это требование площадки к платежам.
           </p>
         ) : null}
+        {payments && !platform.cloudReady && <p className="shop-note muted">Покупки недоступны: не удалось загрузить облачное сохранение. Перезапустите игру при стабильном соединении.</p>}
+        {catalog.length === 0 && <p className="shop-note muted">Товары сейчас недоступны.</p>}
         <div className="shop-packs">
-          {COIN_PACKS.map((pack) => {
-            const price = catalog.find((item) => item.id === pack.id)?.price ?? pack.fallbackPrice;
+          {COIN_PACKS.filter((pack) => catalog.some((item) => item.id === pack.id)).map((pack) => {
+            const product = catalog.find((item) => item.id === pack.id)!;
             return (
               <article className="shop-pack glass" key={pack.id}>
                 <div className="shop-pack-head">
@@ -101,11 +104,12 @@ export function ShopScreen() {
                 <p className="muted">{pack.subtitle}</p>
                 <button
                   className="btn btn-gold shop-buy"
-                  disabled={!payments || busy}
+                  disabled={!payments || !platform.cloudReady || busy}
                   onClick={() => void purchaseCoins(pack.id)}
                   title={payments ? undefined : 'Покупки доступны в Яндекс Играх'}
                 >
-                  {busy ? 'Открываем оплату…' : `Купить · ${price}`}
+                  {busy ? 'Открываем оплату…' : `Купить · ${product.price}`}
+                  {product.currencyImage && <img className="currency-icon" src={product.currencyImage} alt="" />}
                 </button>
               </article>
             );
@@ -139,13 +143,13 @@ export function ShopScreen() {
           </div>
           <button
             className="btn btn-secondary"
-            disabled={!payments || busy || cooldown > 0}
+            disabled={!platform.available || busy || cooldown > 0}
             onClick={() => void claimRewarded()}
-            title={payments ? undefined : 'Видео доступно в Яндекс Играх'}
+            title={platform.available ? undefined : 'Видео доступно в Яндекс Играх'}
           >
             {cooldown > 0
               ? `Через ${cooldown} с`
-              : payments
+              : platform.available
                 ? 'Смотреть видео'
                 : 'Только в Яндекс Играх'}
           </button>

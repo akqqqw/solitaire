@@ -152,6 +152,7 @@ let latestProfile: ProfileData | null = null;
 let notificationCounter = 0;
 let toastCounter = 0;
 let hintTimer: ReturnType<typeof setTimeout> | null = null;
+const purchaseGrants = new Map<string, Promise<void>>();
 
 function buildProfile(state: AppState): ProfileData {
   const sessions = { ...state.sessions };
@@ -179,9 +180,15 @@ function buildProfile(state: AppState): ProfileData {
 }
 
 function queueSave(get: StoreGet): void {
+  if (!get().hydrated) return;
+  // Синхронная копия защищает последний ход при немедленной перезагрузке.
+  const snapshot = buildProfile(get());
+  snapshot.updatedAt = Math.max(snapshot.updatedAt, (latestProfile?.updatedAt ?? 0) + 1);
+  latestProfile = snapshot;
+  saveProfileLocal(snapshot);
   if (saveTimer) clearTimeout(saveTimer);
   saveTimer = setTimeout(() => {
-    latestProfile = buildProfile(get());
+    latestProfile = { ...buildProfile(get()), updatedAt: latestProfile?.updatedAt ?? Date.now() };
     void saveProfile(latestProfile);
     if (cloudTimer) clearTimeout(cloudTimer);
     cloudTimer = setTimeout(() => {
@@ -372,37 +379,46 @@ function applyInteractionResult(
  * в processedPurchases до сохранения. Площадка требует подтвердить расходуемую
  * покупку (consumePurchase), иначе товар нельзя купить повторно.
  */
-async function grantPurchase(
+function grantPurchase(
   token: string,
   productId: string,
   coins: number,
   set: StoreSet,
   get: StoreGet,
 ): Promise<void> {
-  const state = get();
-  if (state.processedPurchases.includes(token)) {
-    void iap.consume(token);
-    return;
-  }
-  set({
-    coins: state.coins + coins,
-    processedPurchases: [...state.processedPurchases, token].slice(-50),
-    notifications: pushNotifications(state.notifications, [
-      notification('reward', 'Покупка завершена', `+${coins} монет на клубный счёт`, '◆'),
-    ]),
-  });
-  sound.play('win');
-  // Сохраняем начисление до подтверждения покупки: если подтвердить раньше,
-  // а игра закроется до записи профиля, монеты пропадут безвозвратно.
-  latestProfile = buildProfile(get());
-  await saveProfile(latestProfile);
-  const consumed = await iap.consume(token);
-  if (!consumed) {
-    // Товар останется неподтверждённым; при следующем запуске syncPurchases
-    // увидит его в getPurchases(), а токен уже в processedPurchases — повторно
-    // монеты не начислятся.
-    console.warn('Не удалось подтвердить покупку', productId);
-  }
+  const existing = purchaseGrants.get(token);
+  if (existing) return existing;
+  const operation = (async () => {
+    const state = get();
+    if (!state.processedPurchases.includes(token)) {
+      set({
+        coins: state.coins + coins,
+        processedPurchases: [...state.processedPurchases, token],
+        notifications: pushNotifications(state.notifications, [
+          notification('reward', 'Покупка завершена', `+${coins} монет на клубный счёт`, '◆'),
+        ]),
+      });
+      sound.play('win');
+    }
+    // Даже ранее начисленный локально токен нельзя потреблять до успешной
+    // записи в облако: прошлый запуск мог потерять сеть до сохранения.
+    const profile = buildProfile(get());
+    profile.updatedAt = Math.max(profile.updatedAt, (latestProfile?.updatedAt ?? 0) + 1);
+    latestProfile = profile;
+    await saveProfile(profile);
+    const saved = await platform.pushCloudSave(profile);
+    if (!saved) {
+      get().showToast('Покупка сохранена на устройстве. Подключитесь к сети и перезапустите игру для завершения.');
+      return;
+    }
+    if (!await iap.consume(token)) {
+      console.warn('Не удалось подтвердить покупку', productId);
+      get().showToast('Покупка сохранена; подтверждение будет повторено при следующем запуске.');
+    }
+  })();
+  purchaseGrants.set(token, operation);
+  void operation.finally(() => purchaseGrants.delete(token));
+  return operation;
 }
 
 const defaults = createDefaultProfile();
@@ -441,7 +457,7 @@ export const useGameStore = create<AppState>((set, get) => ({
     if (get().hydrated) return;
     await platform.init();
     await iap.init();
-    // Цены догружаем фоном: витрина уже доступна с ценами-заглушками.
+    // Витрина отображает только товары, полученные из каталога SDK.
     void iap.catalog().then((catalog) => set({ catalog }));
     const loaded = await loadProfile();
     const cloud = await platform.pullCloudSave();
@@ -449,16 +465,16 @@ export const useGameStore = create<AppState>((set, get) => ({
     const today = dateKey();
     const daily = profile.daily.date === today ? profile.daily : createDailyState(today);
     const login = touchLogin(profile.login, today);
-    sound.setEnabled(profile.settings.sounds);
+    sound.setEnabled(profile.settings.sounds && platform.isPageActive && !platform.isAdInProgress);
     platform.onAdStart = () => {
       get().session?.pause();
       sound.setEnabled(false);
     };
     platform.onAdEnd = () => {
-      sound.setEnabled(get().settings.sounds);
+      const visible = platform.isPageActive;
+      sound.setEnabled(get().settings.sounds && visible);
       const session = get().session;
-      const visible = typeof document === 'undefined' || document.visibilityState === 'visible';
-      if (session && get().screen === 'game' && !session.state.won && visible) {
+      if (session && get().screen === 'game' && !get().modal && !session.state.won && visible) {
         session.resume();
       }
     };
@@ -482,8 +498,9 @@ export const useGameStore = create<AppState>((set, get) => ({
     syncAchievements((partial) => set(partial), get);
     // Покупки, оформленные в прошлом сеансе, но не подтверждённые.
     void get().syncPurchases();
-    latestProfile = buildProfile(get());
-    void saveProfile(latestProfile);
+    // Сам запуск не должен делать старую локальную копию новее облачной.
+    latestProfile = { ...buildProfile(get()), updatedAt: profile.updatedAt };
+    if (profile.updatedAt > 0) void saveProfile(latestProfile);
   },
 
   refreshDate() {
@@ -628,7 +645,7 @@ export const useGameStore = create<AppState>((set, get) => ({
     set({ modal: null });
     const session = get().session;
     const visible = typeof document === 'undefined' || document.visibilityState === 'visible';
-    if (session && !session.state.won && get().screen === 'game' && visible) {
+    if (session && !session.state.won && get().screen === 'game' && visible && platform.isPageActive && !platform.isAdInProgress) {
       session.resume();
     }
   },
@@ -698,32 +715,8 @@ export const useGameStore = create<AppState>((set, get) => ({
       if (state.hints > 0) {
         set({ hints: state.hints - 1 });
       } else {
-        if (!platform.available) {
-          get().showToast('Подсказки закончились. Новые можно получить за ролик в Яндекс Играх.');
-          return;
-        }
-        if (!canClaimRewarded(state.ads)) {
-          get().showToast(
-            `Следующая награда за видео через ${rewardedCooldownLeft(state.ads)} с.`,
-          );
-          return;
-        }
-        session.pause();
-        set({ busy: true });
-        const rewarded = await platform.showRewarded();
-        set({ busy: false });
-        if (get().session !== session) return;
-        if (!rewarded) {
-          session.resume();
-          get().showToast('Посмотрите короткое видео, чтобы получить дополнительные подсказки.');
-          return;
-        }
-        // Ролик сразу даёт запас подсказок, одна из них тратится на текущую.
-        set({
-          hints: get().hints + REWARDED_HINTS - 1,
-          ads: { ...get().ads, rewardedAt: Date.now() },
-        });
-        get().showToast(`+${REWARDED_HINTS} ${hintsWord(REWARDED_HINTS)} за просмотр видео.`);
+        get().showToast('Подсказки закончились. Получите их за просмотр рекламы в магазине.');
+        return;
       }
     }
     session.hintsUsed += 1;
@@ -832,7 +825,7 @@ export const useGameStore = create<AppState>((set, get) => ({
     }
     const settings = { ...state.settings, ...partial };
     set({ settings });
-    sound.setEnabled(settings.sounds);
+    sound.setEnabled(settings.sounds && platform.isPageActive && !platform.isAdInProgress);
     if (partial.sounds) sound.play('click');
     queueSave(get);
   },
@@ -874,24 +867,33 @@ export const useGameStore = create<AppState>((set, get) => ({
   },
 
   async purchaseCoins(packId) {
-    if (!iap.available) {
-      get().showToast('Покупки доступны в Яндекс Играх.');
+    if (!iap.available || !platform.cloudReady) {
+      get().showToast('Покупки доступны в Яндекс Играх при работающем облачном сохранении.');
       return;
     }
     const state = get();
     if (state.busy) return;
+    if (!state.catalog.some((item) => item.id === packId)) {
+      get().showToast('Товар сейчас недоступен.');
+      return;
+    }
     set({ busy: true });
     const result = await iap.purchase(packId);
-    set({ busy: false });
     if (result.status === 'cancelled') {
+      set({ busy: false });
       get().showToast(result.message ?? 'Покупка отменена.');
       return;
     }
     if (result.status === 'unavailable' || result.status === 'failed' || !result.token) {
+      set({ busy: false });
       get().showToast(result.message ?? 'Не удалось завершить покупку.');
       return;
     }
-    await grantPurchase(result.token, result.productId ?? packId, result.coins ?? 0, set, get);
+    try {
+      await grantPurchase(result.token, result.productId ?? packId, result.coins ?? 0, set, get);
+    } finally {
+      set({ busy: false });
+    }
   },
 
   async claimRewardedHints() {
@@ -922,7 +924,7 @@ export const useGameStore = create<AppState>((set, get) => ({
   },
 
   async syncPurchases() {
-    if (!iap.available) return;
+    if (!iap.available || !platform.cloudReady) return;
     const pending = await iap.pendingPurchases();
     for (const item of pending) {
       const pack = COIN_PACKS.find((p) => p.id === item.productId);
@@ -932,8 +934,13 @@ export const useGameStore = create<AppState>((set, get) => ({
   },
 
   async resetProgress() {
+    if (get().busy || purchaseGrants.size) {
+      get().showToast('Дождитесь завершения покупки.');
+      return;
+    }
+    const { coins, owned, processedPurchases } = get();
     await clearProfileStorage();
-    sound.setEnabled(defaults.settings.sounds);
+    sound.setEnabled(defaults.settings.sounds && platform.isPageActive && !platform.isAdInProgress);
     const daily = createDailyState(dateKey());
     const login = touchLogin(
       { streak: 0, lastActiveDate: null, lastClaimDate: null },
@@ -948,10 +955,10 @@ export const useGameStore = create<AppState>((set, get) => ({
       login,
       sessions: {},
       settings: fresh.settings,
-      coins: 0,
-      owned: fresh.owned,
+      coins,
+      owned,
       hints: fresh.hints,
-      processedPurchases: fresh.processedPurchases,
+      processedPurchases,
       ads: fresh.ads,
       session: null,
       gameState: null,
@@ -968,6 +975,7 @@ export const useGameStore = create<AppState>((set, get) => ({
       hydrated: true,
     });
     const profile = buildProfile(get());
+    profile.updatedAt = Math.max(profile.updatedAt, (latestProfile?.updatedAt ?? 0) + 1);
     latestProfile = profile;
     await saveProfile(profile);
     if (platform.available) void platform.pushCloudSave(profile);
@@ -1047,16 +1055,18 @@ export const useGameStore = create<AppState>((set, get) => ({
   resumeForVisibility() {
     const session = get().session;
     const visible = typeof document === 'undefined' || document.visibilityState === 'visible';
-    if (!session || session.state.won || get().screen !== 'game' || get().modal || !visible) return;
+    if (!session || session.state.won || get().screen !== 'game' || get().modal || !visible || !platform.isPageActive || platform.isAdInProgress) return;
     session.resume();
   },
 
   flushProfile() {
+    if (!get().hydrated) return;
     if (saveTimer) {
       clearTimeout(saveTimer);
       saveTimer = null;
     }
-    latestProfile = buildProfile(get());
+    latestProfile = { ...buildProfile(get()), updatedAt: latestProfile?.updatedAt ?? 0 };
+    if (!latestProfile.updatedAt) return;
     saveProfileLocal(latestProfile);
     void saveProfile(latestProfile);
     if (platform.available) void platform.pushCloudSave(latestProfile);

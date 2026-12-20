@@ -508,7 +508,7 @@ describe('Пасьянс Клуб — интерфейс и состояние',
     });
     expect(useGameStore.getState().career.totalPlayed).toBe(4);
 
-    fireEvent.click(screen.getByRole('button', { name: /Сбросить всё/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Сбросить прогресс/ }));
     await waitFor(() => {
       expect(screen.getByRole('heading', { name: 'Сбросить прогресс?' })).toBeTruthy();
     });
@@ -517,9 +517,9 @@ describe('Пасьянс Клуб — интерфейс и состояние',
       expect(useGameStore.getState().career.totalPlayed).toBe(0);
     });
     const state = useGameStore.getState();
-    expect(state.coins).toBe(0);
+    expect(state.coins).toBe(120);
     expect(state.hints).toBe(0);
-    expect(state.owned).toEqual([]);
+    expect(state.owned).toEqual(['onyx']);
     expect(state.stats.pyramid.played).toBe(0);
     expect(state.sessions).toEqual({});
     expect(state.achievements).toEqual({});

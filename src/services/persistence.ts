@@ -104,15 +104,16 @@ export async function loadProfile(): Promise<ProfileData> {
     Promise.resolve(readLocal(LS_KEY)),
     Promise.resolve(readLocal(LS_BACKUP)),
   ]);
-  const candidates = [idbRaw, lsRaw, backupRaw]
+  const candidates = [lsRaw, idbRaw, backupRaw]
     .filter((raw) => isProfileLike(raw))
     .sort((a, b) => profileUpdatedAt(b) - profileUpdatedAt(a));
-  if (!candidates.length) return sanitizeProfile(null);
+  // Отсутствие локальной копии не должно быть новее облачного прогресса.
+  if (!candidates.length) return { ...sanitizeProfile(null), updatedAt: 0 };
   return sanitizeProfile(candidates[0]);
 }
 
 export async function saveProfile(profile: ProfileData): Promise<boolean> {
-  const serialized = JSON.stringify({ ...profile, updatedAt: Date.now() });
+  const serialized = JSON.stringify(profile);
   writeLocal(serialized);
   try {
     return await writeIdb(serialized);
@@ -122,7 +123,7 @@ export async function saveProfile(profile: ProfileData): Promise<boolean> {
 }
 
 export function saveProfileLocal(profile: ProfileData): void {
-  writeLocal(JSON.stringify({ ...profile, updatedAt: Date.now() }));
+  writeLocal(JSON.stringify(profile));
 }
 
 export async function clearProfileStorage(): Promise<void> {

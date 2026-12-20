@@ -8,7 +8,7 @@ import { iap } from './iap';
 
 interface YandexCallbacks {
   onOpen?: () => void;
-  onClose?: () => void;
+  onClose?: (wasShown?: boolean) => void;
   onError?: (error: unknown) => void;
   onRewarded?: () => void;
 }
@@ -40,15 +40,42 @@ declare global {
   }
 }
 
-const SDK_WAIT_MS = 1500;
+const SDK_WAIT_MS = 10000;
+const CLOUD_READ_TIMEOUT_MS = 5000;
+
+async function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('timeout')), ms); }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
 
 export type PlatformName = 'yandex' | 'offline';
 
-class PlatformService {
+export class PlatformService {
   private sdk: YandexSDK | null = null;
   private initPromise: Promise<void> | null = null;
+  private playerPromise: Promise<YandexPlayer> | null = null;
+  private cloudReadSucceeded = false;
+  private cloudWrites: Promise<void> = Promise.resolve();
+  private newestCloudWrite = 0;
+  private adInProgress = false;
+  private readySent = false;
+  private focused = true;
   onAdStart: (() => void) | null = null;
   onAdEnd: (() => void) | null = null;
+
+  get isAdInProgress(): boolean { return this.adInProgress; }
+  get cloudReady(): boolean { return this.cloudReadSucceeded; }
+  get isPageActive(): boolean {
+    return this.focused && (typeof document === 'undefined' || document.visibilityState === 'visible');
+  }
+  setFocused(focused: boolean): void { this.focused = focused; }
 
   get available(): boolean {
     return this.sdk !== null;
@@ -82,52 +109,66 @@ class PlatformService {
       // на экране загрузки и через пару секунд уходим в офлайн-режим.
       const sdk = await Promise.race([
         window.YaGames.init(),
-        new Promise<null>((resolve) => setTimeout(() => resolve(null), 2500)),
+        new Promise<null>((resolve) => setTimeout(() => resolve(null), 10000)),
       ]);
       if (!sdk) return;
       this.sdk = sdk;
       // Покупки работают через тот же SDK, второй YaGames.init() не нужен.
       iap.bindSdk(() => this.sdk);
-      try {
-        this.sdk.features?.LoadingAPI?.ready?.();
-      } catch {
-        // Не критично.
-      }
+      // Игра сейчас только загружается; ready вызывается после отрисовки меню.
+      void this.sdk.environment?.i18n?.lang; // Единственный поддерживаемый язык — русский.
+
     } catch {
       this.sdk = null;
     }
   }
 
+  ready(): void {
+    if (!this.sdk || this.readySent) return;
+    this.readySent = true;
+    try { this.sdk.features?.LoadingAPI?.ready?.(); } catch { /* SDK недоступен */ }
+  }
+
+  private getPlayer(): Promise<YandexPlayer> {
+    if (!this.playerPromise) {
+      this.playerPromise = this.sdk!.getPlayer!().catch((error) => {
+        this.playerPromise = null;
+        throw error;
+      });
+    }
+    return this.playerPromise;
+  }
+
   private async showAdv(
     type: 'interstitial' | 'rewarded',
   ): Promise<{ shown: boolean; rewarded: boolean }> {
-    if (!this.sdk?.adv) return { shown: false, rewarded: false };
+    const method = type === 'interstitial' ? this.sdk?.adv?.showFullscreenAdv : this.sdk?.adv?.showRewardedVideo;
+    if (!method || this.adInProgress) return { shown: false, rewarded: false };
+    this.adInProgress = true;
     this.onAdStart?.();
     return new Promise((resolve) => {
       let rewarded = false;
+      let opened = false;
       let settled = false;
-      const finish = () => {
+      let timeout: ReturnType<typeof setTimeout>;
+      const finish = (shown = opened) => {
         if (settled) return;
         settled = true;
+        clearTimeout(timeout);
+        this.adInProgress = false;
         this.onAdEnd?.();
-        resolve({ shown: true, rewarded });
+        resolve({ shown, rewarded });
       };
       const callbacks: YandexCallbacks = {
-        onOpen: () => undefined,
-        onClose: finish,
-        onError: finish,
-        onRewarded: () => {
-          rewarded = true;
-        },
+        onOpen: () => { opened = true; },
+        onClose: (wasShown) => finish(wasShown ?? opened),
+        onError: () => finish(false),
+        onRewarded: () => { if (!settled) rewarded = true; },
       };
-      try {
-        if (type === 'interstitial') this.sdk?.adv?.showFullscreenAdv?.({ callbacks });
-        else this.sdk?.adv?.showRewardedVideo?.({ callbacks });
-      } catch {
-        finish();
-      }
-      // Страховка, если SDK не вызвал onClose.
-      setTimeout(finish, 45_000);
+      // Не ограничиваем длительность уже открытого ролика: иначе игра
+      // возобновится под рекламой, а поздняя награда будет потеряна.
+      timeout = setTimeout(() => { if (!opened) finish(false); }, 45000);
+      try { method.call(this.sdk!.adv, { callbacks }); } catch { finish(false); }
     });
   }
 
@@ -154,23 +195,42 @@ class PlatformService {
   async pullCloudSave(): Promise<unknown | null> {
     if (!this.sdk?.getPlayer) return null;
     try {
-      const player = await this.sdk.getPlayer({ scopes: false });
-      const data = await player.getData(['solitaire-club']);
+      const data = await withTimeout(
+        this.getPlayer().then((player) => player.getData(['solitaire-club'])),
+        CLOUD_READ_TIMEOUT_MS,
+      );
+      this.cloudReadSucceeded = true;
       return data['solitaire-club'] ?? null;
     } catch {
+      // Не перезаписываем облако локальным профилем, если чтение не удалось.
+      this.cloudReadSucceeded = false;
       return null;
     }
   }
 
-  async pushCloudSave(profile: unknown): Promise<void> {
-    if (!this.sdk?.getPlayer) return;
-    try {
-      const player = await this.sdk.getPlayer({ scopes: false });
-      await player.setData({ 'solitaire-club': profile }, true);
-    } catch {
-      // Офлайн-режим: локальное сохранение уже выполнено.
-    }
+  async pushCloudSave(profile: unknown): Promise<boolean> {
+    if (!this.sdk?.getPlayer || !this.cloudReadSucceeded) return false;
+    const snapshot = JSON.parse(JSON.stringify(profile)) as unknown;
+    const timestamp = typeof snapshot === 'object' && snapshot !== null &&
+      typeof (snapshot as { updatedAt?: unknown }).updatedAt === 'number'
+      ? (snapshot as { updatedAt: number }).updatedAt : 0;
+    // Отложенная старая операция (например, ожидавшая IndexedDB) не должна
+    // записываться после более свежего снимка и затирать его.
+    if (timestamp > 0 && timestamp < this.newestCloudWrite) return false;
+    this.newestCloudWrite = Math.max(this.newestCloudWrite, timestamp);
+    const write = this.cloudWrites.then(async () => {
+      try {
+        const player = await this.getPlayer();
+        await player.setData({ 'solitaire-club': snapshot }, true);
+        return true;
+      } catch {
+        return false;
+      }
+    });
+    this.cloudWrites = write.then(() => undefined);
+    return write;
   }
+
 }
 
 export const platform = new PlatformService();

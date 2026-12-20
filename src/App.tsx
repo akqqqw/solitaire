@@ -9,6 +9,8 @@ import { DailyScreen } from './ui/screens/DailyScreen';
 import { ShopScreen } from './ui/screens/ShopScreen';
 import { Notifications, Toast } from './ui/components/Notifications';
 import { Brand } from './ui/components/Brand';
+import { platform } from './services/platform';
+import { sound } from './services/sound';
 
 function LoadingScreen() {
   return (
@@ -32,6 +34,10 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    if (hydrated) platform.ready();
+  }, [hydrated]);
+
+  useEffect(() => {
     document.documentElement.dataset.table = settings.tableTheme;
   }, [settings.tableTheme]);
 
@@ -39,21 +45,37 @@ export default function App() {
     const onVisibility = () => {
       const store = useGameStore.getState();
       if (document.visibilityState === 'hidden') {
+        sound.setEnabled(false);
         store.pauseForVisibility();
         store.flushProfile();
       } else {
-        store.resumeForVisibility();
+        sound.setEnabled(store.settings.sounds && platform.isPageActive && !platform.isAdInProgress);
+        if (platform.isPageActive && !platform.isAdInProgress) store.resumeForVisibility();
         store.refreshDate();
       }
     };
     const onPageHide = () => {
       const store = useGameStore.getState();
+      sound.setEnabled(false);
       store.pauseForVisibility();
       store.flushProfile();
     };
+    const onBlur = () => { platform.setFocused(false); sound.setEnabled(false); storePause(); };
+    const storePause = () => useGameStore.getState().pauseForVisibility();
+    const onFocus = () => {
+      platform.setFocused(true);
+      if (!platform.isPageActive) return;
+      sound.setEnabled(useGameStore.getState().settings.sounds && !platform.isAdInProgress);
+      if (!platform.isAdInProgress) useGameStore.getState().resumeForVisibility();
+    };
+    window.addEventListener('blur', onBlur);
+    window.addEventListener('focus', onFocus);
     document.addEventListener('visibilitychange', onVisibility);
     window.addEventListener('pagehide', onPageHide);
     return () => {
+      platform.setFocused(true);
+      window.removeEventListener('blur', onBlur);
+      window.removeEventListener('focus', onFocus);
       document.removeEventListener('visibilitychange', onVisibility);
       window.removeEventListener('pagehide', onPageHide);
     };

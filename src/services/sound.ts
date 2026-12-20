@@ -46,6 +46,9 @@ export class SoundService {
 
   setEnabled(enabled: boolean): void {
     this.enabled = enabled;
+    if (!enabled && this.context?.state === 'running') {
+      void this.context.suspend().catch(() => undefined);
+    }
   }
 
   private getContext(): AudioContext | null {

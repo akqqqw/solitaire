@@ -46,9 +46,7 @@ describe('покупки: офлайн-режим', () => {
     await expect(service.consume('token')).resolves.toBe(false);
 
     const catalog = await service.catalog();
-    expect(catalog).toHaveLength(COIN_PACKS.length);
-    expect(catalog[0].price).toBe(COIN_PACKS[0].fallbackPrice);
-    expect(catalog[0].id).toBe(COIN_PACKS[0].id);
+    expect(catalog).toEqual([]);
   });
 });
 
@@ -78,10 +76,7 @@ describe('покупки: каталог и транзакции', () => {
     expect(pack.price).toBe('249 ₽');
     expect(pack.priceValue).toBe(249);
     expect(pack.currencyCode).toBe('RUB');
-    // Товары, которых нет в каталоге площадки, остаются с заглушкой.
-    expect(catalog.find((item) => item.id === COIN_PACKS[0].id)?.price).toBe(
-      COIN_PACKS[0].fallbackPrice,
-    );
+    expect(catalog.find((item) => item.id === COIN_PACKS[0].id)).toBeUndefined();
   });
 
   it('возвращает токен и количество монет после оплаты', async () => {
@@ -140,7 +135,7 @@ describe('покупки: каталог и транзакции', () => {
     await service.init();
 
     const catalog = await service.catalog();
-    expect(catalog).toHaveLength(COIN_PACKS.length);
+    expect(catalog).toEqual([]);
     await expect(service.consume('token')).resolves.toBe(false);
   });
 });

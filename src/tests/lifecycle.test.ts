@@ -144,3 +144,28 @@ describe('жизненный цикл партии: видимость вкла�
   });
 
 });
+
+describe('фокус приложения', () => {
+  it('не возобновляет таймер при потере фокуса или открытой рекламе', async () => {
+    const { platform } = await import('../services/platform');
+    const { vi } = await import('vitest');
+    store().openGame('klondike');
+    const session = store().session!;
+    store().pauseForVisibility();
+    platform.setFocused(false);
+    try {
+      store().resumeForVisibility();
+      expect(session.isRunning).toBe(false);
+      platform.setFocused(true);
+      const ad = vi.spyOn(platform, 'isAdInProgress', 'get').mockReturnValue(true);
+      store().resumeForVisibility();
+      expect(session.isRunning).toBe(false);
+      ad.mockRestore();
+      store().resumeForVisibility();
+      expect(session.isRunning).toBe(true);
+    } finally {
+      platform.setFocused(true);
+      vi.restoreAllMocks();
+    }
+  });
+});

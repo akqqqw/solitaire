@@ -3924,3 +3924,5 @@ button.club-note-coins:hover {
     scroll-behavior: auto !important;
   }
 }
+
+.currency-icon { width: 1em; height: 1em; object-fit: contain; margin-left: 0.3em; vertical-align: middle; }
